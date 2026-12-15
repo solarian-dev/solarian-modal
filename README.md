@@ -120,3 +120,9 @@ label leaves the robot's conf valid.
   in the image its trainer trained in. Otherwise it is derived from the
   server package's requirements, plus `fastapi` and `uvicorn`.
 - `--report r.json` writes `{app_name, app_id, url, label, service, checkpoint}`.
+
+## License
+
+[Apache License 2.0](LICENSE). Copyright 2026 PrimaryKey Inc. See [NOTICE](NOTICE).
+
+Solarian and the Solarian logo are trademarks of PrimaryKey Inc. See the [trademark policy](https://github.com/solarian-dev/solarian/blob/main/TRADEMARKS.md).
