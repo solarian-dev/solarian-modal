@@ -10,6 +10,8 @@ import importlib
 import json
 import logging
 
+from solarian_modal.upload import DATA_DIR, FILES_DIR
+
 
 def main(argv=None) -> None:
     logging.basicConfig(
@@ -26,7 +28,11 @@ def main(argv=None) -> None:
     trainer_cls = getattr(importlib.import_module(module_name), class_name)
     with open(args.config) as f:
         cfg = trainer_cls.config_class().model_validate(json.load(f))
-    trainer_cls(cfg, output_dir=cfg.output_dir).train()
+    trainer = trainer_cls(cfg, output_dir=cfg.output_dir)
+    # modal-train checked its uploads before sending them; here, on the
+    # volume, every GPU rank would pay seconds per file to check them again.
+    trainer.check_inputs(skip=lambda path: path.startswith(f"{DATA_DIR}{FILES_DIR}/"))
+    trainer.train()
 
 
 if __name__ == "__main__":

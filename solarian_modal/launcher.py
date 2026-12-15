@@ -84,16 +84,24 @@ def _is_cache(path: Path) -> bool:
     )
 
 
-def image_packages(spec: ModalSpec) -> tuple[list[str], list[str], list[str]]:
-    """apt packages, pip requirements and local modules of the image."""
-    modules = list(dict.fromkeys([*spec.local_python_packages, "solarian", "solarian_modal"]))
+def image_packages(spec: ModalSpec, extra_modules: tuple[str, ...] = ()) -> tuple[list[str], list[str], list[str]]:
+    """apt packages, pip requirements and local modules of the image.
+
+    ``extra_modules`` are shipped on top of the trainer's: the plugins that
+    provide the run's tracking backends.
+    """
+    modules = list(dict.fromkeys(
+        [*spec.local_python_packages, "solarian", "solarian_modal", *extra_modules]
+    ))
     pip = merge_requirements(spec.pip_packages, local_requirements(modules))
     pip = merge_requirements(pip, ["accelerate"])
     apt = list(dict.fromkeys([*BASE_APT_PACKAGES, *spec.apt_packages]))
     return apt, pip, modules
 
 
-def build_image(spec: ModalSpec):
+def build_image(spec: ModalSpec, extra_modules: tuple[str, ...] = (), copy_sources: bool = False):
+    """The image ``spec`` describes. ``copy_sources`` copies the local packages into
+    a layer rather than mounting them at start, which build steps after it need."""
     import modal
 
     local_python = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -103,24 +111,43 @@ def build_image(spec: ModalSpec):
             f"{local_python}. The launch function is pickled here and unpickled in the "
             "container, which needs the same minor version."
         )
-    apt, pip, modules = image_packages(spec)
-    image = (
-        modal.Image.debian_slim(python_version=spec.python_version)
-        .apt_install(*apt)
-        .pip_install(*pip)
-    )
+    apt, pip, modules = image_packages(spec, extra_modules)
+    image = modal.Image.debian_slim(python_version=spec.python_version).apt_install(*apt)
+    # Modal caches each layer by its package list. The spec's own packages
+    # (torch and the like) lead `pip` and get a layer of their own, so a change
+    # to the local packages' requirements reinstalls only what follows them.
+    declared, derived = pip[:len(spec.pip_packages)], pip[len(spec.pip_packages):]
+    for layer in (declared, derived):
+        if layer:
+            image = image.pip_install(*layer)
     if spec.env:
         image = image.env(spec.env)
     # The default ignore drops every non-Python file, including the Hydra
     # configs and templates the packages read at runtime.
-    return image.add_local_python_source(*modules, ignore=_is_cache)
+    return image.add_local_python_source(*modules, ignore=_is_cache, copy=copy_sources)
 
 
-def launch(trainer_cls: type, cfg: dict, modal_cfg: ModalConfig, env: dict[str, str]) -> None:
-    """Spawn ``trainer_cls`` on ``cfg`` in a detached Modal app and return.
+def tracker_modules(backend) -> tuple[str, ...]:
+    """Top-level packages, other than solarian, providing the run's tracking backends."""
+    from solarian.tracking import discover_trackers, resolve_backends
+
+    trackers = discover_trackers()
+    modules = (trackers[name].__module__.split(".")[0] for name in resolve_backends(backend))
+    return tuple(dict.fromkeys(m for m in modules if m != "solarian"))
+
+
+def launch(
+    trainer_cls: type,
+    cfg: dict,
+    modal_cfg: ModalConfig,
+    env: dict[str, str],
+    extra_modules: tuple[str, ...] = (),
+) -> dict[str, str]:
+    """Spawn ``trainer_cls`` on ``cfg`` in a detached Modal app.
 
     ``cfg`` must already point at container paths, with ``output_dir`` on the
-    volume. The function call keeps running after this process exits.
+    volume. The function call keeps running after this process exits; the
+    returned ``app_id`` and ``call_id`` follow and cancel it.
     """
     import modal
 
@@ -131,7 +158,7 @@ def launch(trainer_cls: type, cfg: dict, modal_cfg: ModalConfig, env: dict[str, 
     mixed_precision = modal_cfg.mixed_precision
     cfg_json = json.dumps(cfg, indent=2)
 
-    image = build_image(trainer_cls.modal_spec())
+    image = build_image(trainer_cls.modal_spec(), extra_modules)
     app = modal.App(f"{modal_cfg.app_name}-{cfg['job_name']}", image=image)
     secrets = [modal.Secret.from_name(name) for name in modal_cfg.secrets]
     if env:
@@ -175,5 +202,7 @@ def launch(trainer_cls: type, cfg: dict, modal_cfg: ModalConfig, env: dict[str, 
     with modal.enable_output():
         with app.run(detach=True):
             call = train_remote.spawn()
+            app_id = app.app_id
     print(f"\nSpawned {cfg['job_name']} (function call {call.object_id}).")
     print(f"Outputs: modal volume ls {volume_name} {output_dir.removeprefix(DATA_DIR)}")
+    return {"app_id": app_id, "call_id": call.object_id}

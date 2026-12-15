@@ -1,7 +1,7 @@
 [project]
 name = "solarian-modal"
 version = "0.1.0"
-description = "Run solarian train configs on Modal GPUs: solarian modal-train."
+description = "Run solarian on Modal GPUs: solarian modal-train and modal-serve."
 authors = [
     {name = "Solarian Contributors", email = "solarian@example.com"}
 ]
@@ -15,6 +15,7 @@ dependencies = [
 
 [project.entry-points."solarian.commands"]
 modal-train = "solarian_modal.commands.modal_train:ModalTrainCommand"
+modal-serve = "solarian_modal.commands.modal_serve:ModalServeCommand"
 
 [project.optional-dependencies]
 test = ["pytest"]

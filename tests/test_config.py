@@ -5,14 +5,14 @@ from types import SimpleNamespace
 import pytest
 
 from solarian.core.ai.system1.policy_trainer import ModalSpec
-from solarian_modal.config import ModalConfig, forwarded_env
+from solarian_modal.config import ModalConfig, configured_backend, forwarded_env
 from solarian_modal.launcher import build_image
 
 
-def test_defaults_forward_the_wandb_key():
+def test_defaults():
     cfg = ModalConfig()
     assert cfg.gpu_type == "A100-80GB" and cfg.gpus == 1
-    assert cfg.forward_env == ["WANDB_API_KEY"]
+    assert cfg.forward_env == []
     with pytest.raises(ValueError):
         ModalConfig(enabled=True)
 
@@ -23,16 +23,31 @@ def test_wandb_key_falls_back_to_netrc(tmp_path, monkeypatch):
     netrc.chmod(0o600)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    monkeypatch.delenv("SOLARIAN_TRACKING", raising=False)
 
-    assert forwarded_env(["WANDB_API_KEY"]) == {"WANDB_API_KEY": "secret123"}
+    assert forwarded_env([], "wandb") == {"WANDB_API_KEY": "secret123"}
     monkeypatch.setenv("WANDB_API_KEY", "from_env")
-    assert forwarded_env(["WANDB_API_KEY"]) == {"WANDB_API_KEY": "from_env"}
+    assert forwarded_env(["WANDB_API_KEY"], "wandb") == {"WANDB_API_KEY": "from_env"}
+
+
+def test_tracking_backend_decides_what_is_forwarded(monkeypatch):
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    monkeypatch.delenv("SOLARIAN_TRACKING", raising=False)
+    assert forwarded_env([], "none") == {}
+    monkeypatch.setenv("SOLARIAN_TRACKING", "none")
+    assert forwarded_env([], "wandb") == {"SOLARIAN_TRACKING": "none"}
+
+
+def test_configured_backend_reads_either_block():
+    assert configured_backend({"logging": {"backend": "solarian_base"}}) == "solarian_base"
+    assert configured_backend({"logger": {"type": "wandb", "project": "p"}}) == "wandb"
+    assert configured_backend({"logging": {"project": "umi"}}) is None
 
 
 def test_missing_forwarded_variable_raises(monkeypatch):
     monkeypatch.delenv("SOME_TOKEN", raising=False)
     with pytest.raises(ValueError, match="SOME_TOKEN"):
-        forwarded_env(["SOME_TOKEN"])
+        forwarded_env(["SOME_TOKEN"], "none")
 
 
 class FakeImage:
@@ -63,6 +78,18 @@ def test_image_ships_local_sources_with_package_data(monkeypatch):
     ignore = sources[2]["ignore"]
     assert not ignore(Path("solarian/templates/train.yaml"))
     assert ignore(Path("solarian/__pycache__/x.cpython-310.pyc"))
+
+
+def test_declared_packages_get_a_layer_of_their_own(monkeypatch):
+    monkeypatch.setitem(sys.modules, "modal", SimpleNamespace(Image=FakeImage))
+    local = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+    build_image(ModalSpec(python_version=local, pip_packages=["torch==2.8.0", "numpy==2.2.6"]))
+
+    layers = [c[1] for c in FakeImage.calls if c[0] == "pip_install"]
+    assert layers[0] == ("torch==2.8.0", "numpy==2.2.6")
+    assert len(layers) == 2 and "accelerate" in layers[1]
+    assert not any(p.lower().startswith(("torch", "numpy")) for p in layers[1])
 
 
 def test_python_version_must_match_local():

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import netrc
 import os
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,9 +19,10 @@ class ModalConfig(BaseModel):
     volume: str = "solarian-data"
     # Names of Secrets created in the Modal workspace.
     secrets: list[str] = Field(default_factory=list)
-    # Local environment variables copied into the container. WANDB_API_KEY
-    # falls back to the api.wandb.ai entry of ~/.netrc that `wandb login` writes.
-    forward_env: list[str] = Field(default_factory=lambda: ["WANDB_API_KEY"])
+    # Local environment variables copied into the container, on top of what
+    # the run's tracking backends need (WANDB_API_KEY for wandb, the Base URL
+    # and token for solarian_base), which is always forwarded.
+    forward_env: list[str] = Field(default_factory=list)
     # A profile of ~/.modal.toml; null uses the active one.
     profile: str | None = None
     # Seconds; Modal caps a function at 24 h.
@@ -31,18 +31,37 @@ class ModalConfig(BaseModel):
     app_name: str = "solarian-train"
 
 
-def forwarded_env(names: list[str]) -> dict[str, str]:
-    """Values of ``names`` from the local environment.
+def configured_backend(cfg: dict) -> str | list[str] | None:
+    """The tracking backend a train config names.
 
-    Raises when one is missing: a run that cannot log in to wandb fails only
-    after the image builds and the data loads.
+    UMI-style configs carry a Hydra ``logging:`` block, the framework's
+    trainers a ``logger:`` one.
     """
-    env = {}
+    logging_cfg = cfg.get("logging")
+    if isinstance(logging_cfg, dict) and logging_cfg.get("backend"):
+        return logging_cfg["backend"]
+    logger_cfg = cfg.get("logger")
+    if isinstance(logger_cfg, dict) and logger_cfg.get("type"):
+        return logger_cfg["type"]
+    return None
+
+
+def forwarded_env(names: list[str], backend: str | list[str] | None = None) -> dict[str, str]:
+    """Values of ``names`` from the local environment, plus what tracking needs.
+
+    Raises when one is missing: a run that cannot log in to its tracker fails
+    only after the image builds and the data loads.
+    """
+    from solarian.tracking import forward_env as tracking_env
+
+    env = tracking_env(backend)
     missing = []
     for name in names:
         value = os.environ.get(name)
         if value is None and name == "WANDB_API_KEY":
-            value = _wandb_netrc_key()
+            from solarian.tracking.backends.wandb import wandb_netrc_key
+
+            value = wandb_netrc_key()
         if value is None:
             missing.append(name)
         else:
@@ -53,11 +72,3 @@ def forwarded_env(names: list[str]) -> dict[str, str]:
             "or drop it from modal.forward_env if the run does not need it."
         )
     return env
-
-
-def _wandb_netrc_key() -> str | None:
-    try:
-        auth = netrc.netrc().authenticators("api.wandb.ai")
-    except (FileNotFoundError, netrc.NetrcParseError):
-        return None
-    return auth[2] if auth else None
